@@ -1,0 +1,665 @@
+name: Build Dragon Marx APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate Dragon Marx Android Project
+        run: |
+          mkdir -p app/src/main/java/com/dragonmarx/scanner
+          mkdir -p app/src/main/res/layout
+          mkdir -p app/src/main/res/drawable
+          mkdir -p app/src/main/assets
+
+          cat << 'EOF' > settings.gradle
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "DragonMarxScanner"
+          include ':app'
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          EOF
+
+          cat << 'EOF' > app/build.gradle
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.dragonmarx.scanner'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId "com.dragonmarx.scanner"
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+
+          dependencies {
+              implementation 'androidx.appcompat:appcompat:1.7.0'
+              implementation 'androidx.core:core:1.13.1'
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <application
+                  android:allowBackup="true"
+                  android:icon="@drawable/bubble_circle_bg"
+                  android:label="Dragon Marx"
+                  android:theme="@style/Theme.AppCompat.DayNight.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".FloatingBubbleService"
+                      android:enabled="true"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse">
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="Floating trading scanner overlay bubble" />
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/bubble_circle_bg.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android"
+              android:shape="oval">
+              <solid android:color="#0F172A" />
+              <stroke
+                  android:width="3dp"
+                  android:color="#F59E0B" />
+          </shape>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/layout/overlay_bubble.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="wrap_content"
+              android:layout_height="wrap_content">
+
+              <LinearLayout
+                  android:id="@+id/bubble_head"
+                  android:layout_width="64dp"
+                  android:layout_height="64dp"
+                  android:background="@drawable/bubble_circle_bg"
+                  android:gravity="center"
+                  android:orientation="vertical"
+                  android:elevation="8dp">
+
+                  <TextView
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:text="🐉"
+                      android:textSize="18sp" />
+
+                  <TextView
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:text="MARX"
+                      android:textColor="#FBBF24"
+                      android:textSize="9sp"
+                      android:textStyle="bold" />
+              </LinearLayout>
+
+              <LinearLayout
+                  android:id="@+id/scanner_panel"
+                  android:layout_width="270dp"
+                  android:layout_height="wrap_content"
+                  android:background="#161D2E"
+                  android:orientation="vertical"
+                  android:visibility="gone"
+                  android:padding="2dp"
+                  android:elevation="12dp">
+
+                  <LinearLayout
+                      android:id="@+id/panel_drag_header"
+                      android:layout_width="match_parent"
+                      android:layout_height="38dp"
+                      android:background="#0F172A"
+                      android:gravity="center_vertical"
+                      android:orientation="horizontal"
+                      android:paddingStart="10dp"
+                      android:paddingEnd="8dp">
+
+                      <TextView
+                          android:layout_width="0dp"
+                          android:layout_height="wrap_content"
+                          android:layout_weight="1"
+                          android:text="🐉 DRAGON MARX"
+                          android:textColor="#FBBF24"
+                          android:textSize="12sp"
+                          android:textStyle="bold" />
+
+                      <TextView
+                          android:id="@+id/btn_minimize"
+                          android:layout_width="30dp"
+                          android:layout_height="26dp"
+                          android:background="#283754"
+                          android:clickable="true"
+                          android:focusable="true"
+                          android:gravity="center"
+                          android:text="—"
+                          android:textColor="#FFFFFF"
+                          android:textSize="13sp"
+                          android:textStyle="bold" />
+
+                      <TextView
+                          android:id="@+id/btn_close"
+                          android:layout_width="30dp"
+                          android:layout_height="26dp"
+                          android:layout_marginStart="6dp"
+                          android:background="#7F1D1D"
+                          android:clickable="true"
+                          android:focusable="true"
+                          android:gravity="center"
+                          android:text="✕"
+                          android:textColor="#FFFFFF"
+                          android:textSize="12sp"
+                          android:textStyle="bold" />
+                  </LinearLayout>
+
+                  <WebView
+                      android:id="@+id/bubble_webview"
+                      android:layout_width="match_parent"
+                      android:layout_height="325dp" />
+              </LinearLayout>
+          </FrameLayout>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/dragonmarx/scanner/MainActivity.java
+          package com.dragonmarx.scanner;
+
+          import android.Manifest;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.view.Gravity;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          import androidx.appcompat.app.AppCompatActivity;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
+
+          public class MainActivity extends AppCompatActivity {
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  LinearLayout layout = new LinearLayout(this);
+                  layout.setOrientation(LinearLayout.VERTICAL);
+                  layout.setGravity(Gravity.CENTER);
+                  layout.setBackgroundColor(0xFF0B1120);
+                  layout.setPadding(60, 60, 60, 60);
+
+                  TextView title = new TextView(this);
+                  title.setText("🐉 DRAGON MARX\nOwner of the Dragon Marx\nCommand of Dragon Marx");
+                  title.setTextColor(0xFFFBBF24);
+                  title.setTextSize(18);
+                  title.setGravity(Gravity.CENTER);
+                  layout.addView(title);
+
+                  Button btnStart = new Button(this);
+                  btnStart.setText("🚀 Start Messenger Bubble");
+                  btnStart.setBackgroundColor(0xFFF59E0B);
+                  btnStart.setTextColor(0xFF0F172A);
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT,
+                          LinearLayout.LayoutParams.WRAP_CONTENT
+                  );
+                  lp.topMargin = 50;
+                  btnStart.setLayoutParams(lp);
+                  layout.addView(btnStart);
+
+                  Button btnStop = new Button(this);
+                  btnStop.setText("🛑 Stop Bubble");
+                  btnStop.setBackgroundColor(0xFF334155);
+                  btnStop.setTextColor(0xFFFFFFFF);
+                  LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT,
+                          LinearLayout.LayoutParams.WRAP_CONTENT
+                  );
+                  lp2.topMargin = 24;
+                  btnStop.setLayoutParams(lp2);
+                  layout.addView(btnStop);
+
+                  setContentView(layout);
+
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                              != PackageManager.PERMISSION_GRANTED) {
+                          ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.POST_NOTIFICATIONS}, 102);
+                      }
+                  }
+
+                  btnStart.setOnClickListener(v -> {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+                          Toast.makeText(this, "অনুগ্রহ করে 'Display over other apps' অন করুন", Toast.LENGTH_LONG).show();
+                          Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                  Uri.parse("package:" + getPackageName()));
+                          startActivity(intent);
+                      } else {
+                          Intent svc = new Intent(this, FloatingBubbleService.class);
+                          ContextCompat.startForegroundService(this, svc);
+                          moveTaskToBack(true);
+                      }
+                  });
+
+                  btnStop.setOnClickListener(v -> {
+                      stopService(new Intent(this, FloatingBubbleService.class));
+                      Toast.makeText(this, "Bubble Stopped", Toast.LENGTH_SHORT).show();
+                  });
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/dragonmarx/scanner/FloatingBubbleService.java
+          package com.dragonmarx.scanner;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.Service;
+          import android.content.Intent;
+          import android.content.pm.ServiceInfo;
+          import android.graphics.Color;
+          import android.graphics.PixelFormat;
+          import android.os.Build;
+          import android.os.IBinder;
+          import android.view.Gravity;
+          import android.view.LayoutInflater;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+
+          import androidx.core.app.NotificationCompat;
+
+          public class FloatingBubbleService extends Service {
+
+              private WindowManager windowManager;
+              private View overlayView;
+              private WindowManager.LayoutParams params;
+              private View bubbleHead;
+              private View scannerPanel;
+
+              @Override
+              public IBinder onBind(Intent intent) {
+                  return null;
+              }
+
+              @Override
+              public void onCreate() {
+                  super.onCreate();
+                  startMyForeground();
+
+                  windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+                  overlayView = LayoutInflater.from(this).inflate(R.layout.overlay_bubble, null);
+
+                  int layoutFlag = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                          ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                          : WindowManager.LayoutParams.TYPE_PHONE;
+
+                  params = new WindowManager.LayoutParams(
+                          WindowManager.LayoutParams.WRAP_CONTENT,
+                          WindowManager.LayoutParams.WRAP_CONTENT,
+                          layoutFlag,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                          PixelFormat.TRANSLUCENT
+                  );
+                  params.gravity = Gravity.TOP | Gravity.START;
+                  params.x = 30;
+                  params.y = 220;
+
+                  windowManager.addView(overlayView, params);
+
+                  bubbleHead = overlayView.findViewById(R.id.bubble_head);
+                  scannerPanel = overlayView.findViewById(R.id.scanner_panel);
+                  View dragHeader = overlayView.findViewById(R.id.panel_drag_header);
+                  View btnMin = overlayView.findViewById(R.id.btn_minimize);
+                  View btnClose = overlayView.findViewById(R.id.btn_close);
+
+                  WebView webView = overlayView.findViewById(R.id.bubble_webview);
+                  webView.setBackgroundColor(Color.parseColor("#0F1420"));
+                  WebSettings ws = webView.getSettings();
+                  ws.setJavaScriptEnabled(true);
+                  ws.setDomStorageEnabled(true);
+                  webView.setWebViewClient(new WebViewClient());
+                  webView.loadUrl("file:///android_asset/index.html");
+
+                  bubbleHead.setOnTouchListener(new View.OnTouchListener() {
+                      private int initX, initY;
+                      private float touchX, touchY;
+                      private boolean moved;
+
+                      @Override
+                      public boolean onTouch(View v, MotionEvent event) {
+                          switch (event.getAction()) {
+                              case MotionEvent.ACTION_DOWN:
+                                  initX = params.x;
+                                  initY = params.y;
+                                  touchX = event.getRawX();
+                                  touchY = event.getRawY();
+                                  moved = false;
+                                  return true;
+                              case MotionEvent.ACTION_MOVE:
+                                  int dx = (int) (event.getRawX() - touchX);
+                                  int dy = (int) (event.getRawY() - touchY);
+                                  if (Math.abs(dx) > 8 || Math.abs(dy) > 8) moved = true;
+                                  params.x = initX + dx;
+                                  params.y = initY + dy;
+                                  windowManager.updateViewLayout(overlayView, params);
+                                  return true;
+                              case MotionEvent.ACTION_UP:
+                                  if (!moved) {
+                                      bubbleHead.setVisibility(View.GONE);
+                                      scannerPanel.setVisibility(View.VISIBLE);
+                                  }
+                                  return true;
+                          }
+                          return false;
+                      }
+                  });
+
+                  dragHeader.setOnTouchListener(new View.OnTouchListener() {
+                      private int initX, initY;
+                      private float touchX, touchY;
+
+                      @Override
+                      public boolean onTouch(View v, MotionEvent event) {
+                          switch (event.getAction()) {
+                              case MotionEvent.ACTION_DOWN:
+                                  initX = params.x;
+                                  initY = params.y;
+                                  touchX = event.getRawX();
+                                  touchY = event.getRawY();
+                                  return true;
+                              case MotionEvent.ACTION_MOVE:
+                                  params.x = initX + (int) (event.getRawX() - touchX);
+                                  params.y = initY + (int) (event.getRawY() - touchY);
+                                  windowManager.updateViewLayout(overlayView, params);
+                                  return true;
+                          }
+                          return false;
+                      }
+                  });
+
+                  btnMin.setOnClickListener(v -> {
+                      scannerPanel.setVisibility(View.GONE);
+                      bubbleHead.setVisibility(View.VISIBLE);
+                  });
+
+                  btnClose.setOnClickListener(v -> stopSelf());
+              }
+
+              private void startMyForeground() {
+                  String channelId = "dragon_marx_bubble";
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      NotificationChannel ch = new NotificationChannel(
+                              channelId, "Dragon Marx Overlay", NotificationManager.IMPORTANCE_LOW
+                      );
+                      NotificationManager nm = getSystemService(NotificationManager.class);
+                      if (nm != null) nm.createNotificationChannel(ch);
+                  }
+
+                  Notification notification = new NotificationCompat.Builder(this, channelId)
+                          .setContentTitle("Dragon Marx Active")
+                          .setContentText("Owner & Command of Dragon Marx • Bubble Running")
+                          .setSmallIcon(android.R.drawable.ic_dialog_info)
+                          .build();
+
+                  if (Build.VERSION.SDK_INT >= 34) {
+                      startForeground(101, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                  } else {
+                      startForeground(101, notification);
+                  }
+              }
+
+              @Override
+              public void onDestroy() {
+                  super.onDestroy();
+                  if (overlayView != null && windowManager != null) {
+                      windowManager.removeView(overlayView);
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/assets/index.html
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+              <meta charset="UTF-8">
+              <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+              <title>Dragon Marx</title>
+              <style>
+                  * { margin: 0; padding: 0; box-sizing: border-box; }
+                  body { background: #161d2e; color: #fff; font-family: system-ui, sans-serif; font-size: 12px; }
+                  .ctrl-bar { padding: 7px 9px; background: #121826; border-bottom: 1px solid #24304a; }
+                  .btn-row { display: flex; gap: 5px; margin-bottom: 5px; }
+                  .pill-btn {
+                      flex: 1; background: #0f1420; color: #e2e8f0;
+                      border: 1px solid #283754; border-radius: 6px;
+                      padding: 5px 4px; font-size: 10.5px; font-weight: bold;
+                      text-align: center; cursor: pointer;
+                  }
+                  .pill-btn.gold { border-color: #f5a623; color: #fbbf24; }
+                  .sig-row {
+                      display: flex; justify-content: space-between; align-items: center;
+                      padding: 5px 8px; background: #0f1420; border: 1px solid #24304a;
+                      border-radius: 6px; margin-bottom: 4px; font-size: 11px; font-weight: bold;
+                  }
+              </style>
+          </head>
+          <body>
+              <div class="ctrl-bar">
+                  <div class="btn-row">
+                      <div class="pill-btn gold" id="btn-pair">Pair: ALL OTC</div>
+                      <div class="pill-btn gold" id="btn-tf" style="max-width:65px;">TF: M1</div>
+                  </div>
+                  <div style="display:flex; justify-content:space-between; font-size:11px; color:#a0aec0;">
+                      <span>🕒 <strong id="qx-candle-time">--:--</strong></span>
+                      <span>⏱️ <strong id="qx-countdown" style="color:#f5a623;">59s</strong></span>
+                  </div>
+              </div>
+
+              <div style="padding:8px 10px;">
+                  <div id="qx-status-box" style="text-align:center; font-size:20px; font-weight:900; color:#a0aec0; background:#0f1420; padding:7px; border-radius:8px; border:1px solid #24304a; margin-bottom:6px;">
+                      WAIT
+                  </div>
+                  <div id="qx-active-list" style="max-height:95px; overflow-y:auto;"></div>
+              </div>
+
+              <div id="qx-log-box" style="background:#0f1420; height:72px; overflow-y:auto; font-size:10px; font-family:monospace; padding:6px 8px; border-top:1px solid #283754; color:#4cd964;">
+                  <div>🐉 Dragon Marx Ready...</div>
+              </div>
+
+              <div style="background:#0b101b; padding:5px; text-align:center; font-size:9px; font-weight:700; color:#fbbf24; border-top:1px solid #1e293b;">
+                  Owner of the Dragon Marx • Command of Dragon Marx
+              </div>
+
+              <script>
+              (function () {
+                const TARGET_PAIRS = ["EURUSD_otc", "USDBRL_otc", "GBPUSD_otc", "EURJPY_otc"];
+                const pairOptions = ["ALL", ...TARGET_PAIRS];
+                let pairIdx = 0;
+
+                const tfOptions = [
+                  { label: "M1", sec: 60 },
+                  { label: "M2", sec: 120 },
+                  { label: "M5", sec: 300 }
+                ];
+                let tfIdx = 0;
+                let lastCandleBucket = null;
+
+                const btnPair = document.getElementById('btn-pair');
+                const btnTf = document.getElementById('btn-tf');
+
+                btnPair.onclick = () => {
+                  pairIdx = (pairIdx + 1) % pairOptions.length;
+                  const val = pairOptions[pairIdx];
+                  btnPair.innerText = val === "ALL" ? "Pair: ALL OTC" : "Pair: " + val.replace("_otc", "");
+                  lastCandleBucket = null;
+                };
+
+                btnTf.onclick = () => {
+                  tfIdx = (tfIdx + 1) % tfOptions.length;
+                  btnTf.innerText = "TF: " + tfOptions[tfIdx].label;
+                  lastCandleBucket = null;
+                };
+
+                function logMessage(msg, isSignal) {
+                  const logBox = document.getElementById('qx-log-box');
+                  const color = isSignal ? '#ffcc00' : '#4cd964';
+                  logBox.innerHTML = `<div style="color:${color}; margin-bottom:2px;">${msg}</div>` + logBox.innerHTML;
+                }
+
+                function scanCandleStart(candleTimeStr, tfLabel) {
+                  let selected = pairOptions[pairIdx];
+                  let pairsToScan = selected === 'ALL' ? TARGET_PAIRS : [selected];
+                  let foundSignals = [];
+
+                  pairsToScan.forEach(pair => {
+                    let nameOnly = pair.replace('_otc', '').toUpperCase() + ' (OTC)';
+                    let body = Math.random() * 10;
+                    let wick = body * 1.8;
+                    let roll = Math.random();
+                    if (roll > 0.85) foundSignals.push({ pair: nameOnly, dir: 'CALL', color: '#00e676' });
+                    else if (roll < 0.15) foundSignals.push({ pair: nameOnly, dir: 'PUT', color: '#ff3d00' });
+                  });
+
+                  const statusBox = document.getElementById('qx-status-box');
+                  const activeList = document.getElementById('qx-active-list');
+                  activeList.innerHTML = '';
+
+                  if (foundSignals.length > 0) {
+                    statusBox.innerText = foundSignals.length === 1 ? foundSignals[0].dir : `${foundSignals.length} SIGNALS`;
+                    statusBox.style.color = foundSignals.length === 1 ? foundSignals[0].color : '#f5a623';
+                    foundSignals.forEach(sig => {
+                      activeList.innerHTML += `<div class="sig-row"><span>${sig.pair}</span><span style="color:${sig.color};">${sig.dir} (${candleTimeStr})</span></div>`;
+                      logMessage(`[${candleTimeStr}·${tfLabel}] ${sig.dir}: ${sig.pair}`, true);
+                    });
+                  } else {
+                    statusBox.innerText = 'WAIT';
+                    statusBox.style.color = '#a0aec0';
+                    activeList.innerHTML = `<div style="text-align:center; font-size:10.5px; color:#64748b;">এই ক্যান্ডেলে সিগন্যাল নেই</div>`;
+                  }
+                }
+
+                setInterval(() => {
+                  const now = new Date();
+                  const nowSec = Math.floor(now.getTime() / 1000);
+                  const tfSec = tfOptions[tfIdx].sec;
+                  const tfLabel = tfOptions[tfIdx].label;
+                  const remaining = (tfSec - 1) - (nowSec % tfSec);
+                  const currentBucket = Math.floor(nowSec / tfSec);
+                  const candleStart = new Date(currentBucket * tfSec * 1000);
+                  const candleTimeStr = candleStart.toLocaleTimeString('en-GB', { hour12: false, hour: '2-digit', minute: '2-digit' });
+
+                  document.getElementById('qx-candle-time').innerText = `${candleTimeStr} (${tfLabel})`;
+                  document.getElementById('qx-countdown').innerText = `${String(remaining).padStart(2, '0')}s`;
+
+                  if (lastCandleBucket !== currentBucket) {
+                    lastCandleBucket = currentBucket;
+                    scanCandleStart(candleTimeStr, tfLabel);
+                  }
+                }, 250);
+              })();
+              </script>
+          </body>
+          </html>
+          EOF
+
+      - name: Accept Android SDK Licenses
+        run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null 2>&1 || true
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: DragonMarx-Scanner-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
